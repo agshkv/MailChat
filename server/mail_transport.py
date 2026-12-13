@@ -33,20 +33,20 @@ def valid_text(text):
             and all(c in "\n\t" or c.isprintable() or c == "\u200d" for c in text))
 
 
-def compose(sender, recipient, text):
+def compose(sender, recipient, text, message_id=None):
     msg = EmailMessage(policy=policy.SMTP)
     msg["From"] = address(sender)
     msg["To"] = address(recipient)
     msg["Subject"] = SUBJECT
     msg["Date"] = formatdate(localtime=False)
-    msg["Message-ID"] = f"<{uuid.uuid4()}@{sender.split('@')[1]}>"
+    msg["Message-ID"] = f"<{message_id or uuid.uuid4()}@{sender.split('@')[1]}>"
     if not valid_text(text):
         raise ValueError
     msg.set_content(text, charset="utf-8", cte="base64")
     return msg
 
 
-def parse(raw, account, peer):
+def parse(raw, account, peer=None):
     if len(raw) > LIMIT:
         return
     try:
@@ -60,14 +60,19 @@ def parse(raw, account, peer):
             return
         for key, expected in (("From", peer), ("To", account)):
             entries = msg[key].addresses
-            if len(entries) != 1 or address(entries[0].addr_spec) != expected:
+            if len(entries) != 1:
+                return
+            actual = address(entries[0].addr_spec)
+            if key == "From":
+                sender = actual
+            if expected and actual != expected:
                 return
         mid = str(msg["Message-ID"])
         if not re.fullmatch(r"<[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}@[a-z.]+>", mid):
             return
         text = msg.get_content(errors="strict").replace("\r\n", "\n").removesuffix("\n")
         if valid_text(text) and not msg.defects:
-            return mid, text
+            return (mid, text) if peer else (sender, mid, text)
     except Exception:
         # A malformed MIME item must not interrupt the rest of the batch.
         return
@@ -92,7 +97,7 @@ def receive(client, account, peer):
     return list(batch.values())
 
 
-def run(fields):
+def run(fields, message_id=None):
     action = fields["action"]
     imap, smtp, domains = PROVIDERS[fields["provider"]]
     account = address(fields["address"], domains)
@@ -101,7 +106,7 @@ def run(fields):
         raise ValueError
     peer = address(fields["recipient"]) if action != "check" else None
     if action == "send":
-        message = compose(account, peer, fields["text"].replace("\r\n", "\n"))
+        message = compose(account, peer, fields["text"].replace("\r\n", "\n"), message_id)
     ctx = ssl.create_default_context()
     results = []
     items = []
@@ -138,3 +143,33 @@ def run(fields):
             pass
         results.append(state)
     return {"states": results, "messages": items}
+
+
+def inbox(credentials, previous, cursor):
+    """Fetch one bounded page. UIDVALIDITY changes invalidate the cursor."""
+    account = credentials["address"]
+    host = PROVIDERS[credentials["provider"]][0]
+    with imaplib.IMAP4_SSL(host, 993, ssl_context=ssl.create_default_context(), timeout=12) as client:
+        client.login(account, credentials["password"])
+        if client.select("INBOX", readonly=True)[0] != "OK":
+            raise imaplib.IMAP4.error
+        epoch = int(client.response("UIDVALIDITY")[1][0])
+        if epoch != previous:
+            cursor = 0
+        status, data = client.uid("SEARCH", None, "UID", f"{cursor+1}:*",
+                                  "HEADER", "Subject", f'"{SUBJECT}"')
+        if status != "OK":
+            raise imaplib.IMAP4.error
+        items = []
+        # IMAP ranges ending in * can include the last UID even if below start.
+        for uid in sorted(int(v) for v in data[0].split() if int(v) > cursor)[:30]:
+            status, parts = client.uid("FETCH", str(uid), f"(BODY.PEEK[]<0.{LIMIT+1}>)")
+            if status != "OK":
+                raise imaplib.IMAP4.error
+            for part in parts:
+                if isinstance(part, tuple):
+                    parsed = parse(part[1], account)
+                    if parsed:
+                        items.append(parsed)
+            cursor = uid
+        return epoch, cursor, items

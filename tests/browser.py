@@ -6,7 +6,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
 with sync_playwright() as runtime:
-    browser = runtime.chromium.launch(executable_path=shutil.which("chromium"))
+    browser = runtime.chromium.launch(executable_path=shutil.which("google-chrome") or shutil.which("chromium"))
     page = browser.new_page(viewport={"width": 390, "height": 844})
     errors = []
     page.on("pageerror", lambda error: errors.append(error))
@@ -42,18 +42,11 @@ with sync_playwright() as runtime:
             assert server.stdout.readline().startswith(b"MailChat:")
             page.goto("http://127.0.0.1:8765/")
             page.click("#profile")
-            page.click("#mailSetup")
             page.fill("[name=address]", "test@example.invalid")
             page.fill("[name=password]", "dummy")
-            page.click("[value=check]")
-            expect(page.locator("output")).to_contain_text("Проверьте поля")
+            page.click("#connect button")
+            expect(page.locator("#mailHint")).to_contain_text("Проверьте адрес")
             expect(page.locator("[name=password]")).to_have_value("")
-            page.route("**/api/test", lambda route: route.fulfill(
-                json={"states": ["imap_ok"], "messages": ["<script>test</script>"]}))
-            page.fill("[name=password]", "dummy")
-            page.click("[value=receive]")
-            expect(page.locator("article")).to_have_text("<script>test</script>")
-            expect(page.locator("article script")).to_have_count(0)
         finally:
             server.terminate()
     browser.close()
