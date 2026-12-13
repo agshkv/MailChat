@@ -1,0 +1,7 @@
+"Chats" = "Чаты";
+"Diagnostics" = "Диагностика";
+"No conversations yet" = "Пока нет переписок";
+"Mail transport is not connected in this build." = "В этой сборке почтовый транспорт ещё не подключён.";
+"Not tested" = "Не проверено";
+"Test all endpoints" = "Проверить все серверы";
+"TLS connectivity only. Does not verify login, sending or receiving mail. Disable Wi-Fi and VPN to test mobile restrictions." = "Проверяется только TLS-соединение. Вход, отправка и получение писем не проверяются. Для проверки мобильных ограничений выключите Wi-Fi и VPN.";
