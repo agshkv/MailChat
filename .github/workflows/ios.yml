@@ -1,0 +1,19 @@
+name: iOS diagnostic build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - run: xcodebuild -project MailChat.xcodeproj -scheme MailChat -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedData build CODE_SIGNING_ALLOWED=NO build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MailChat-simulator
+          path: build/Build/Products/Debug-iphonesimulator/MailChat.app
