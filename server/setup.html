@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MailChat</title>
+<style>
+:root{color-scheme:dark;--bg:#151321;--fg:#fff3fa;--field:#2b2538;--accent:#ff56a9;--link:#63dfd3}
+:root.light{color-scheme:light;--bg:#e4f7f5;--fg:#163c40;--field:#f8fffe;--accent:#63dfd3;--link:#087f83}
+body{background:var(--bg);color:var(--fg);font:16px system-ui;max-width:480px;margin:24px auto;padding:16px}
+input,select,textarea,button,article{box-sizing:border-box;width:100%;padding:12px;margin:6px 0;font:inherit;border-radius:12px;border:1px solid #82738a;background:var(--field);color:inherit}
+button[value=send]{background:var(--accent);color:#241025}button:disabled{opacity:.5}
+a{color:var(--link)}article,output{white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+<a href="/">‹ MailChat</a>
+<h1></h1><p></p>
+<form method="post" autocomplete="off">
+<select name="provider"><option value="mail">Mail.ru</option><option value="yandex">Yandex</option></select>
+<input name="address" type="email" required>
+<input name="password" type="password" autocomplete="off" required>
+<button type="submit" value="check"></button>
+<input name="recipient" type="email">
+<textarea name="text" rows="3" maxlength="4000"></textarea>
+<button type="submit" value="send"></button>
+<button type="submit" value="receive"></button>
+</form>
+<output role="status"></output><section></section>
+<script>
+let en=false;
+try {
+  en=JSON.parse(localStorage.getItem('mc-lang'))==='en';
+  const theme=JSON.parse(localStorage.getItem('mc-theme'));
+  document.documentElement.classList.toggle('light', theme?theme==='light':matchMedia('(prefers-color-scheme: light)').matches);
+} catch {}
+document.documentElement.lang=en?'en':'ru';
+const f=document.querySelector('form'), statusBox=document.querySelector('output'), list=document.querySelector('section');
+const labels={
+  address:['Ваш тестовый адрес','Your test address'],password:['Пароль приложения','App password'],
+  recipient:['Адрес собеседника','Peer address'],text:['Тестовое сообщение','Test message'],
+  check:['Проверить IMAP и SMTP','Check IMAP and SMTP'],send:['Отправить письмо','Send email'],
+  receive:['Получить от собеседника','Fetch from peer'],
+  imap_ok:['IMAP · Вход выполнен','IMAP · Connected'],smtp_ok:['SMTP · Вход выполнен','SMTP · Connected'],
+  imap_error:['IMAP · Ошибка подключения, входа или чтения','IMAP · Connection, login or read failed'],
+  smtp_error:['SMTP · Ошибка подключения или входа','SMTP · Connection or login failed'],
+  accepted:['SMTP · Сервер принял письмо. Доставка не подтверждена.','SMTP · Accepted by server. Delivery unconfirmed.'],
+  rejected:['SMTP · Письмо отклонено','SMTP · Message rejected'],
+  uncertain:['Результат отправки неизвестен. Проверьте ящик перед повтором.','Send outcome unknown. Check mailbox before retrying.'],
+  invalid:['Проверьте поля и выбранного провайдера.','Check fields and provider.'],
+  error:['Ошибка локального соединения. Обновите страницу.','Local connection failed. Reload the page.'],
+  empty:['Подходящих сообщений нет','No matching messages']
+};
+const t=k=>labels[k][Number(en)];
+document.querySelector('h1').textContent=en?'Mail test':'Проверка почты';
+document.querySelector('p').textContent=en?
+  'Use dedicated test accounts and app passwords only. No end-to-end encryption or sender verification. Use non-sensitive text. Reads up to 20 recent MailChat emails.':
+  'Только отдельные тестовые ящики и пароли приложений. Нет сквозного шифрования и проверки личности отправителя. Не отправляйте секреты. Читаются до 20 последних писем MailChat.';
+for(const field of f.querySelectorAll('input,textarea'))field.placeholder=t(field.name);
+const buttons=f.querySelectorAll('button');
+for(const b of buttons)b.textContent=t(b.value);
+f.onsubmit=async e=>{
+  e.preventDefault();
+  const action=e.submitter?.value||'check', data=new URLSearchParams(new FormData(f));
+  data.set('action',action);
+  if(action!=='send')data.delete('text');
+  if(action==='check')data.delete('recipient');
+  f.elements.password.value='';
+  list.replaceChildren();
+  statusBox.textContent='…';
+  for(const field of f.elements)field.disabled=true;
+  try {
+    const r=await fetch('/api/test',{method:'POST',headers:{'X-MailChat-Token':'__TOKEN__'},body:data,redirect:'error'});
+    if(r.status===400){statusBox.textContent=t('invalid');return}
+    if(!r.ok)throw Error();
+    const result=await r.json();
+    statusBox.textContent=result.states.map(t).join('\n');
+    if(result.states.includes('accepted'))f.elements.text.value='';
+    if(action==='receive'&&result.states.includes('imap_ok')&&!result.messages.length)statusBox.textContent+='\n'+t('empty');
+    for(const text of result.messages){
+      const item=document.createElement('article');
+      item.textContent=text;
+      list.append(item);
+    }
+  } catch {statusBox.textContent=t(action==='send'?'uncertain':'error')}
+  finally {for(const field of f.elements)field.disabled=false}
+};
+</script></html>
