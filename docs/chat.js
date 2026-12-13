@@ -1,5 +1,5 @@
 // Only the trusted bridge injects this marker. Pages stays completely offline.
-const bridge = document.querySelector('meta[name=bridge]')?.content;
+let bridge = document.querySelector('meta[name=bridge]')?.content;
 const labels = {
   connect: ['Подключить почту','Connect mail'], disconnect: ['Отключить','Disconnect'],
   address: ['Почтовый адрес','Email address'], password: ['Пароль приложения','App password'],
@@ -9,6 +9,10 @@ const labels = {
   auth: ['Проверьте адрес, пароль приложения, доступ к почте и код подключения.',
          'Check address, app password, mail access and pairing code.'],
   invalid: ['Проверьте адрес или текст сообщения.','Check address or message text.'],
+  upload: ['Принято SMTP · ожидает синхронизации','SMTP accepted · sync pending'],
+  keep: ['История офлайн на этом устройстве (без шифрования)','Offline history on this device (unencrypted)'],
+  local: ['Офлайн · только чтение','Offline · read only'],
+  cacheError: ['Офлайн-копия недоступна','Offline copy unavailable'],
   offline: ['Не удалось обновить почту','Mail sync failed'],
   sending: ['Отправляется','Sending'], accepted: ['Принято SMTP','Accepted by SMTP'],
   received: ['Получено по IMAP','Received via IMAP'], rejected: ['Отклонено SMTP','Rejected by SMTP'],
@@ -18,6 +22,41 @@ const labels = {
 const label = key => labels[key][language === 'en' ? 1 : 0];
 let owner = '', threads = {}, syncing = false, generation = 0, revision = 0;
 const pending = new Map();
+
+// IndexedDB contains a single opted-in snapshot for this browser profile.
+// Never persist the cookie, the bridge token or any form fields.
+function snapshot(operation, value) {
+  return new Promise((resolve,reject) => {
+    const open = indexedDB.open('mailchat-history',1);
+    open.onupgradeneeded = () => open.result.createObjectStore('local');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction('local', operation==='read'?'readonly':'readwrite');
+      const store = tx.objectStore('local');
+      const result = operation==='read' ? store.get('history') :
+        operation==='clear' ? store.clear() : store.put(value,'history');
+      tx.oncomplete = () => { db.close(); resolve(result.result); };
+      tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+  });
+}
+
+let cachedOnly = false, keepHistory = false;
+function cacheError() {
+  document.querySelector('header .accent').textContent = label('cacheError');
+}
+
+async function resume() {
+  if (bridge==='offline') {
+    const response = await fetch('/', {cache:'no-store'});
+    const html = new DOMParser().parseFromString(await response.text(),'text/html');
+    const fresh = html.querySelector('meta[name=bridge]')?.content;
+    if (!fresh || fresh==='offline') throw Error('offline');
+    bridge = fresh;
+  }
+  return api('session');
+}
 
 async function api(action, fields = {}) {
   const response = await fetch('/api/chat', {
@@ -43,6 +82,7 @@ function openMail(peer) {
   active = {mail:true,id:peer};
   spaceParent = null;
   show('chat',peer);
+  $('form').hidden = cachedOnly;
   renderMail(true);
 }
 
@@ -55,7 +95,7 @@ function renderMail(force=false) {
   for (const item of [...items, ...pending.values()]) {
     if (item.peer !== active.id || (pending.get(item.mid) === item && items.some(m=>m.mid===item.mid))) continue;
     const bubble = el('div',item.body,item.state==='received'?'bubble incoming':'bubble');
-    bubble.append(el('small',label(item.state)));
+    bubble.append(el('small',label(item.pending ? 'upload' : item.state)));
     nodes.push(bubble);
   }
   detail.replaceChildren(...nodes);
@@ -69,12 +109,13 @@ function refresh() {
 
 function resetMail(account='') {
   generation++;
+  cachedOnly = false;
   owner = account;
   threads = {};
   pending.clear();
   $('detail').replaceChildren();
   $('search').value = '';
-  document.querySelector('header .accent').textContent = account || '0.4';
+  document.querySelector('header .accent').textContent = account || '0.5';
   $('connect').hidden = !!owner;
   $('mailSetup').hidden = !owner;
   $('mailSetup').textContent = label('disconnect');
@@ -91,13 +132,19 @@ async function update(action, fields={}) {
     if (request === revision) {
       threads = data.chats;
       refresh();
+      if (keepHistory) {
+        try { await snapshot('write',{account:owner,chats:threads}); }
+        catch { cacheError(); return false; }
+      }
     } else if (action !== 'history') {
       await update('history');
     }
     return true;
   } catch (error) {
     if (session !== generation) return false;
-    if (error.message === '401') {
+    if (['401','403'].includes(error.message)) {
+      keepHistory = false;
+      await snapshot('clear').catch(cacheError);
       resetMail();
       alert(label('expired'));
     } else if (error.message === '400') {
@@ -118,12 +165,24 @@ async function sync() {
   if (!owner || syncing || document.hidden) return;
   syncing = true;
   try {
+    if (cachedOnly) {
+      try {
+        const session = await resume();
+        if (session.account !== owner) return location.reload();
+        cachedOnly = false;
+        if (active?.mail) $('form').hidden = false;
+      } catch (error) {
+        if (['401','403'].includes(error.message)) location.reload();
+        return;
+      }
+    }
     if (await update('sync')) document.querySelector('header .accent').textContent = owner;
     else if (owner) await update('history');
   } finally { syncing = false; }
 }
 
 async function addPeer() {
+  if (cachedOnly) return alert(label('local'));
   if (!owner) return $('profile').click();
   const peer = prompt(label('peer'))?.trim().toLowerCase();
   if (peer && await update('add',{peer}) && view==='home' && tab==='chats') openMail(peer);
@@ -156,15 +215,32 @@ async function initMail() {
     input.required = true;
     form.append(input);
   }
+  const opt = el('input');
+  opt.type = 'checkbox';
+  if ('serviceWorker' in navigator && 'indexedDB' in window) {
+    const line = el('label');
+    line.append(opt,' ',label('keep'));
+    form.append(line);
+    navigator.serviceWorker.register('/offline-worker.js').catch(() => {
+      opt.disabled = true;
+      cacheError();
+    });
+  }
   const button = el('button',label('connect'),'primary');
   form.append(button);
   form.onsubmit = async event => {
     event.preventDefault();
     const fields = Object.fromEntries(new FormData(form));
+    const remember = opt.checked;
     form.reset();
     button.disabled = true;
     try {
+      if (bridge==='offline') {
+        await resume().catch(error => { if (error.message!=='401') throw error; });
+      }
       const data = await api('login',fields);
+      await snapshot('clear').catch(cacheError);
+      keepHistory = remember;
       resetMail(data.account);
       tab='chats';
       home();
@@ -174,16 +250,52 @@ async function initMail() {
     finally { button.disabled = false; }
   };
   $('mailSetup').onclick = async () => {
+    if (cachedOnly) {
+      // The HttpOnly cookie still belongs to the bridge. Do not claim logout.
+      alert(label('offline'));
+      return;
+    }
     try { await api('logout'); }
     catch (error) { if (error.message!=='401') return alert(label('offline')); }
+    keepHistory = false;
+    await snapshot('clear').catch(cacheError);
     resetMail();
   };
+  window.addEventListener('offline', () => {
+    if (!owner) return;
+    cachedOnly = true;
+    if (active?.mail) $('form').hidden = true;
+    document.querySelector('header .accent').textContent = label('local');
+  });
+  const saved = await snapshot('read').catch(() => null);
   try {
-    resetMail((await api('session')).account);
+    const session = await resume();
+    resetMail(session.account);
+    keepHistory = saved?.account === owner;
+    if (keepHistory) { threads = saved.chats; refresh(); }
+    else if (saved) await snapshot('clear').catch(cacheError);
     await update('history');
     sync();
-  } catch { resetMail(); }
+  } catch (error) {
+    if (saved && !['401','403'].includes(error.message)) {
+      resetMail(saved.account);
+      cachedOnly = keepHistory = true;
+      threads = saved.chats;
+      document.querySelector('header .accent').textContent = label('local');
+      refresh();
+    } else {
+      resetMail();
+      if (saved) await snapshot('clear').catch(cacheError);
+    }
+  }
   setInterval(sync,20000);
+  window.addEventListener('online', () => {
+    sync();
+    // The worker or an in-flight request may still be offline on the first event.
+    for (const delay of [1000, 3500]) {
+      setTimeout(() => { if (cachedOnly || document.querySelector('header .accent').textContent===label('offline')) sync(); },delay);
+    }
+  });
   document.addEventListener('visibilitychange',sync);
   window.addEventListener('pageshow', event => {
     if (event.persisted) location.reload();

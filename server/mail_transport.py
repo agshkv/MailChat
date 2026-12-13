@@ -4,11 +4,12 @@ import re
 import smtplib
 import ssl
 import uuid
-from contextlib import suppress
+from dataclasses import dataclass
+from contextlib import contextmanager, suppress
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
-from email.utils import formatdate
+from email.utils import formatdate, parsedate_to_datetime
 
 PROVIDERS = {
     "mail": ("imap.mail.ru", "smtp.mail.ru", {"mail.ru", "inbox.ru", "list.ru", "bk.ru", "internet.ru"}),
@@ -33,12 +34,12 @@ def valid_text(text):
             and all(c in "\n\t" or c.isprintable() or c == "\u200d" for c in text))
 
 
-def compose(sender, recipient, text, message_id=None):
+def compose(sender, recipient, text, message_id=None, created=None):
     msg = EmailMessage(policy=policy.SMTP)
     msg["From"] = address(sender)
     msg["To"] = address(recipient)
     msg["Subject"] = SUBJECT
-    msg["Date"] = formatdate(localtime=False)
+    msg["Date"] = formatdate(created, localtime=False)
     msg["Message-ID"] = f"<{message_id or uuid.uuid4()}@{sender.split('@')[1]}>"
     if not valid_text(text):
         raise ValueError
@@ -46,7 +47,18 @@ def compose(sender, recipient, text, message_id=None):
     return msg
 
 
-def parse(raw, account, peer=None):
+@dataclass(frozen=True)
+class Envelope:
+    """Transport data only. Neither address nor device identity is authenticated."""
+    sender: str
+    recipient: str
+    mid: str
+    body: str
+    created: int
+    version: int = 1
+
+
+def parse(raw, account, peer=None, *, outgoing=False):
     if len(raw) > LIMIT:
         return
     try:
@@ -58,21 +70,28 @@ def parse(raw, account, peer=None):
                 or msg.get_content_type() != "text/plain" or msg.get_content_disposition()
                 or msg.get_content_charset() != "utf-8"):
             return
-        for key, expected in (("From", peer), ("To", account)):
+        if msg.get("X-MailChat-Version", "1") != "1":
+            return  # Never interpret future encrypted envelopes as plaintext.
+        for key in ("From", "To"):
             entries = msg[key].addresses
             if len(entries) != 1:
                 return
             actual = address(entries[0].addr_spec)
             if key == "From":
                 sender = actual
-            if expected and actual != expected:
-                return
+            else:
+                recipient = actual
+        if (sender if outgoing else recipient) != account or (peer and sender != peer):
+            return
         mid = str(msg["Message-ID"])
         if not re.fullmatch(r"<[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}@[a-z.]+>", mid):
             return
         text = msg.get_content(errors="strict").replace("\r\n", "\n").removesuffix("\n")
         if valid_text(text) and not msg.defects:
-            return (mid, text) if peer else (sender, mid, text)
+            if peer:
+                return mid, text
+            created = int(parsedate_to_datetime(str(msg["Date"])).timestamp())
+            return Envelope(sender, recipient, mid, text, created)
     except Exception:
         # A malformed MIME item must not interrupt the rest of the batch.
         return
@@ -97,7 +116,7 @@ def receive(client, account, peer):
     return list(batch.values())
 
 
-def run(fields, message_id=None):
+def run(fields, message_id=None, created=None):
     action = fields["action"]
     imap, smtp, domains = PROVIDERS[fields["provider"]]
     account = address(fields["address"], domains)
@@ -106,7 +125,7 @@ def run(fields, message_id=None):
         raise ValueError
     peer = address(fields["recipient"]) if action != "check" else None
     if action == "send":
-        message = compose(account, peer, fields["text"].replace("\r\n", "\n"), message_id)
+        message = compose(account, peer, fields["text"].replace("\r\n", "\n"), message_id, created)
     ctx = ssl.create_default_context()
     results = []
     items = []
@@ -145,31 +164,60 @@ def run(fields, message_id=None):
     return {"states": results, "messages": items}
 
 
-def inbox(credentials, previous, cursor):
-    """Fetch one bounded page. UIDVALIDITY changes invalidate the cursor."""
-    account = credentials["address"]
-    host = PROVIDERS[credentials["provider"]][0]
-    with imaplib.IMAP4_SSL(host, 993, ssl_context=ssl.create_default_context(), timeout=12) as client:
-        client.login(account, credentials["password"])
-        if client.select("INBOX", readonly=True)[0] != "OK":
+ARCHIVE = "MailChat-Sent"
+
+
+@contextmanager
+def connect(auth):
+    host = PROVIDERS[auth["provider"]][0]
+    client = imaplib.IMAP4_SSL(host, 993, ssl_context=ssl.create_default_context(), timeout=12)
+    try:
+        client.login(auth["address"], auth["password"])
+        yield client
+    finally:
+        try:
+            client.logout()
+        except (imaplib.IMAP4.error, OSError):
+            with suppress(OSError):
+                client.shutdown()
+
+
+def select(client, folder):
+    if client.select(folder, readonly=True)[0] != "OK":
+        if folder != ARCHIVE:
             raise imaplib.IMAP4.error
-        epoch = int(client.response("UIDVALIDITY")[1][0])
-        if epoch != previous:
-            cursor = 0
-        status, data = client.uid("SEARCH", None, "UID", f"{cursor+1}:*",
-                                  "HEADER", "Subject", f'"{SUBJECT}"')
+        client.create(ARCHIVE)
+        if client.select(ARCHIVE, readonly=True)[0] != "OK":
+            raise imaplib.IMAP4.error
+    return int(client.response("UIDVALIDITY")[1][0])
+
+
+def page(client, account, outgoing, cursor):
+    status, data = client.uid("SEARCH", None, "UID", f"{cursor+1}:*",
+                              "HEADER", "Subject", f'"{SUBJECT}"')
+    if status != "OK":
+        raise imaplib.IMAP4.error
+    items = []
+    # IMAP ranges ending in * can include the last UID even if below start.
+    for uid in sorted(int(v) for v in data[0].split() if int(v) > cursor)[:30]:
+        status, parts = client.uid("FETCH", str(uid), f"(BODY.PEEK[]<0.{LIMIT+1}>)")
         if status != "OK":
             raise imaplib.IMAP4.error
-        items = []
-        # IMAP ranges ending in * can include the last UID even if below start.
-        for uid in sorted(int(v) for v in data[0].split() if int(v) > cursor)[:30]:
-            status, parts = client.uid("FETCH", str(uid), f"(BODY.PEEK[]<0.{LIMIT+1}>)")
-            if status != "OK":
-                raise imaplib.IMAP4.error
-            for part in parts:
-                if isinstance(part, tuple):
-                    parsed = parse(part[1], account)
-                    if parsed:
-                        items.append(parsed)
-            cursor = uid
-        return epoch, cursor, items
+        for part in parts:
+            if isinstance(part, tuple):
+                parsed = parse(part[1], account, outgoing=outgoing)
+                if parsed:
+                    items.append(parsed)
+        cursor = uid
+    return cursor, items
+
+
+def archive(client, row):
+    """Selected mailbox is MailChat-Sent. Probe before retrying an ambiguous APPEND."""
+    msg = compose(row["owner"], row["peer"], row["body"], row["mid"], row["created"])
+    status, data = client.uid("SEARCH", None, "HEADER", "Message-ID", f'"{msg["Message-ID"]}"')
+    if status != "OK":
+        raise imaplib.IMAP4.error
+    if not data[0].strip():
+        if client.append(ARCHIVE, r"(\Seen)", None, msg.as_bytes())[0] != "OK":
+            raise imaplib.IMAP4.error

@@ -9,6 +9,7 @@ import json
 import secrets
 import socket
 import socketserver
+import sqlite3
 import ssl
 import subprocess
 import tempfile
@@ -67,17 +68,30 @@ class MailServer(socketserver.StreamRequestHandler):
                     return
         else:
             write(b"* OK localhost")
+            box = self.server.box
             while line := self.rfile.readline():
                 tag, cmd, rest = line.rstrip().split(b" ", 2) if line.count(b" ") >= 2 else (*line.split(), b"")
                 if cmd == b"CAPABILITY":
                     write(b"* CAPABILITY IMAP4rev1")
                 elif cmd == b"EXAMINE":
-                    write(b"* OK [UIDVALIDITY 42] stable")
-                    write(b"* %d EXISTS" % (2*len(self.server.box)))
+                    box = self.server.archive if rest == b"MailChat-Sent" else self.server.box
+                    write(b"* OK [UIDVALIDITY %d] stable" % self.server.epoch)
+                    write(b"* %d EXISTS" % (2*len(box)))
+                elif cmd == b"APPEND":
+                    assert rest.startswith(b"MailChat-Sent ")
+                    size = int(rest.split()[-1].strip(b"{}"))
+                    write(b"+ send literal")
+                    self.server.archive.append(self.rfile.read(size))
+                    self.rfile.readline()
+                    if self.server.fail_append:
+                        return
+                elif cmd == b"UID" and rest.startswith(b"SEARCH HEADER Message-ID"):
+                    mid = rest.split()[-1].strip(b'"')
+                    write(b"* SEARCH " + b" ".join(str(i+1).encode() for i, raw in enumerate(box) if mid in raw))
                 elif cmd == b"UID" and rest.startswith(b"SEARCH "):
-                    write(b"* SEARCH " + b" ".join(str(i+1).encode() for i in range(2*len(self.server.box))))
+                    write(b"* SEARCH " + b" ".join(str(i+1).encode() for i in range(2*len(box))))
                 elif cmd == b"UID" and b"BODY.PEEK[]<0.32769>" in rest:
-                    raw = self.server.box[(int(rest.split()[1])-1)//2]
+                    raw = box[(int(rest.split()[1])-1)//2]
                     write(b"* 1 FETCH (BODY[]<0> {%d}" % len(raw))
                     write(raw + b")")
                 elif cmd == b"LOGOUT":
@@ -157,6 +171,11 @@ class TestMail(unittest.TestCase):
             srv.smtp = port == 465
             srv.drop = False
             srv.box = box
+            srv.archive = []
+            srv.fail_append = False
+            srv.epoch = 42
+            if not srv.smtp:
+                self.imap = srv
             if srv.smtp:
                 smtp = srv
             ports[host, port] = self.enterContext(serve(srv))
@@ -219,7 +238,7 @@ class TestMail(unittest.TestCase):
                 self.assertEqual(items[0]["state"], "received")
             smtp.drop = True
             result, _ = chat.request(a, dict(send, id=str(uuid.uuid4())))
-            self.assertEqual(result["chats"][self.peer][-1]["state"], "uncertain")
+            self.assertIn("uncertain", [m["state"] for m in result["chats"][self.peer]])
             chat.request(a, dict(action="logout", account=self.sender))
             with self.assertRaises(PermissionError):
                 chat.request(a, dict(action="session"))
@@ -266,6 +285,7 @@ class TestMail(unittest.TestCase):
                 page.fill("[name=address]", address)
                 page.fill("[name=password]", self.fields["password"])
                 page.fill("[name=code]", code)
+                page.check("#connect input[type=checkbox]")
                 page.click("#connect button")
                 expect(page.locator("header .accent")).to_have_text(address)
                 cookie = page.context.cookies()[0]
@@ -290,6 +310,20 @@ class TestMail(unittest.TestCase):
             a.reload()
             a.click(".row")
             expect(a.locator(".bubble")).to_have_count(2)
+            a.evaluate("navigator.serviceWorker.ready.then(() => true)")
+            a.context.set_offline(True)
+            a.reload()
+            expect(a.locator("header .accent")).to_contain_text("Офлайн")
+            a.click(".row")
+            expect(a.locator(".bubble")).to_have_count(2)
+            expect(a.locator("#form")).to_be_hidden()
+            b.fill("#message", "while offline")
+            b.press("#message", "Enter")
+            expect(b.locator(".bubble")).to_have_count(3)
+            expect(b.locator(".bubble small").last).to_have_text("Принято SMTP")
+            a.context.set_offline(False)
+            expect(a.locator(".bubble")).to_have_count(3, timeout=12000)
+            expect(a.locator("#form")).to_be_visible()
             storage = a.evaluate("JSON.stringify(localStorage)")
             self.assertNotIn(self.fields["password"], storage)
             self.assertNotIn("Привет", storage)
@@ -297,6 +331,64 @@ class TestMail(unittest.TestCase):
             a.click("#profile")
             a.click("#mailSetup")
             expect(a.locator("#rows")).to_contain_text("Подключить почту")
-            self.assertEqual(len(smtp.box), 2)
+            self.assertEqual(len(smtp.box), 3)
+            self.assertIsNone(a.evaluate("snapshot('read')"))
             self.assertFalse(errors, errors)
             browser.close()
+
+    def test_independent_devices(self):
+        with self.mail_servers() as (folder, _, cert, smtp), patch.dict(os.environ, SSL_CERT_FILE=cert):
+            def device(name, address):
+                bridge = web.Chat(Path(folder) / name)
+                _, key = bridge.request("", dict(action="login", address=address,
+                                                  password=self.fields["password"]))
+
+                def request(action="sync", **params):
+                    return bridge.request(key, dict(account=address, action=action, **params))[0]["chats"]
+                return request
+
+            desktop = device("desktop", self.sender)
+            other = device("other", self.peer)
+            self.imap.fail_append = True
+            initial = desktop("send", peer=self.peer, id=str(uuid.uuid4()), text="first")
+            self.assertTrue(initial[self.peer][0]["pending"])
+            self.imap.fail_append = False
+            desktop()  # APPEND succeeded but reply was lost.
+            self.assertEqual(len(self.imap.archive), 1)
+            other("send", peer=self.sender, id=str(uuid.uuid4()), text="reply")
+            phone = device("phone", self.sender)
+            self.assertEqual(phone("history"), {})
+            self.assertEqual(phone(), desktop())
+            self.assertCountEqual([m["body"] for m in phone()[self.peer]], ["first", "reply"])
+            phone("send", peer=self.peer, id=str(uuid.uuid4()), text="from phone")
+            self.imap.epoch += 1
+            self.assertEqual(desktop(), phone())
+            self.assertEqual(len(desktop()[self.peer]), 3)
+            self.assertEqual(len(smtp.box), 3)
+            self.assertEqual(len(self.imap.archive), 3)
+
+    def test_upgrade(self):
+        with self.mail_servers() as (folder, _, cert, smtp), patch.dict(os.environ, SSL_CERT_FILE=cert):
+            path = Path(folder) / "old.sqlite"
+            db = sqlite3.connect(path)
+            with db:
+                db.execute("""CREATE TABLE messages(seq INTEGER PRIMARY KEY, owner TEXT,
+                            peer TEXT, mid TEXT, body TEXT, state TEXT, UNIQUE(owner,peer,mid))""")
+                db.execute("CREATE TABLE contacts(owner TEXT,peer TEXT,PRIMARY KEY(owner,peer))")
+                db.execute("INSERT INTO contacts VALUES(?,?)", (self.sender, self.peer))
+                for state in ("accepted", "uncertain", "rejected"):
+                    db.execute("INSERT INTO messages VALUES(NULL,?,?,?,?,?)",
+                               (self.sender, self.peer, str(uuid.uuid4()), "old", state))
+            db.close()
+            chat = web.Chat(path)
+            _, key = chat.request("", dict(action="login", address=self.sender, password=self.fields["password"]))
+            for _ in range(2):
+                result, _ = chat.request(key, dict(account=self.sender, action="sync"))
+                self.assertEqual(len(result["chats"][self.peer]), 3)
+            self.assertEqual(len(self.imap.archive), 1)
+            self.assertFalse(smtp.box)
+
+    def test_unsupported_envelope(self):
+        message = mail.compose(self.sender, self.peer, "v1")
+        message["X-MailChat-Version"] = "2"
+        self.assertIsNone(mail.parse(message.as_bytes(), self.peer))
