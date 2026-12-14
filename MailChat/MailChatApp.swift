@@ -19,8 +19,10 @@ final class Probe: @unchecked Sendable {
     private let queue = DispatchQueue(label: "mailchat.probe")
     private let connection: NWConnection
     private var finished = false
-    init(_ endpoint: Endpoint) {
-        connection = NWConnection(host: NWEndpoint.Host(endpoint.host), port: NWEndpoint.Port(rawValue: endpoint.port)!, using: .tls)
+    init(_ endpoint: Endpoint, cellular: Bool) {
+        let parameters = NWParameters.tls
+        if cellular { parameters.requiredInterfaceType = .cellular }
+        connection = NWConnection(host: NWEndpoint.Host(endpoint.host), port: NWEndpoint.Port(rawValue: endpoint.port)!, using: parameters)
     }
     func run() async -> String {
         await withCheckedContinuation { continuation in
@@ -54,30 +56,9 @@ struct MailChatApp: App {
     }
 }
 
-struct RootView: View {
-    var body: some View {
-        TabView {
-            NavigationStack {
-                ContentUnavailableView("No conversations yet", systemImage: "bubble.left.and.bubble.right", description: Text("Mail transport is not connected in this build."))
-                    .navigationTitle("Chats")
-                    .toolbar {
-                        NavigationLink(destination: DiagnosticsView()) {
-                            Label("Diagnostics", systemImage: "antenna.radiowaves.left.and.right")
-                        }
-                    }
-            }
-            .tabItem { Label("Chats", systemImage: "bubble.left.and.bubble.right") }
-            NavigationStack {
-                ContentUnavailableView("No spaces yet", systemImage: "square.grid.2x2")
-                    .navigationTitle("Spaces")
-            }
-            .tabItem { Label("Spaces", systemImage: "square.grid.2x2") }
-        }
-    }
-}
-
 struct DiagnosticsView: View {
     @State private var results: [String: String] = [:]
+    @State private var cellular = false
     @State private var running = false
     var body: some View {
         List {
@@ -98,7 +79,7 @@ struct DiagnosticsView: View {
                 Task {
                     await withTaskGroup(of: (String, String).self) { group in
                         for endpoint in Endpoint.all {
-                            group.addTask { (endpoint.id, await Probe(endpoint).run()) }
+                            group.addTask { (endpoint.id, await Probe(endpoint, cellular: onlyMobile).run()) }
                         }
                         for await (id, result) in group { results[id] = result }
                     }
