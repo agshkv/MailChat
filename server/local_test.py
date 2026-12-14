@@ -28,6 +28,12 @@ TOKEN = secrets.token_urlsafe(32)
 class Handler(BaseHTTPRequestHandler):
     timeout = 15
 
+    def handle(self):
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
+            pass  # The device disconnected while a mail operation was in flight.
+
     def log_message(self, *_):
         pass
 
@@ -67,6 +73,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/mail-setup" and not self.secure:
             return self.reply((ROOT / "setup.html").read_bytes().replace(b"__TOKEN__", TOKEN.encode()))
         docs = ROOT.parent / "docs"
+        if self.path == "/offline-worker.js":
+            return self.reply((ROOT / "offline-worker.js").read_bytes(), mime="text/javascript")
+        if self.path == "/offline":
+            page = (docs / "index.html").read_bytes()
+            return self.reply(page.replace(b"<!--bridge-->", b'<meta name="bridge" content="offline">'))
         if self.path == "/":
             page = (docs / "index.html").read_bytes()
             return self.reply(page.replace(b"<!--bridge-->", f'<meta name="bridge" content="{TOKEN}">'.encode()))
