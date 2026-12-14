@@ -34,10 +34,11 @@ struct RootView: View {
                                     }
                                 }
                             }
-                        }.listStyle(.plain).refreshable { await store.sync(force: true) }
+                        }.listStyle(.plain).scrollContentBackground(.hidden).refreshable { await store.sync(force: true) }
                     }
                     if let issue = store.issue { Text(issue).font(.caption).padding(8) }
                 }
+                .background(scheme == .dark ? Color(red:0.082,green:0.075,blue:0.129) : Color(red:0.894,green:0.968,blue:0.961))
                 .navigationTitle("Chats")
                 .navigationDestination(for: String.self) { Conversation(peer: $0) }
                 .toolbar {
@@ -177,6 +178,8 @@ struct Conversation: View {
                 } label: { Label("Send",systemImage:"arrow.up.circle.fill").labelStyle(.iconOnly).font(.title) }
                     .disabled(draft.isEmpty)
             }.padding(.horizontal).padding(.bottom,8)
-        }.navigationTitle(peer).navigationBarTitleDisplayMode(.inline)
+        }
+        .background(scheme == .dark ? Color(red:0.125,green:0.11,blue:0.173) : Color(red:0.973,green:1,blue:0.996))
+        .navigationTitle(peer).navigationBarTitleDisplayMode(.inline)
     }
 }

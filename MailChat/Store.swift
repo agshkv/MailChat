@@ -157,6 +157,10 @@ final class Store: ObservableObject {
             try await session.prepare(login,item.peer)
             try commit { $0.letters[i].state = .transmitting }
             try await session.submit(item.mime(account))
+        } catch MailError.transient {
+            // An explicit SMTP 4xx response permits retry. A lost response does not.
+            try commit { $0.letters[i].state = .queued }
+            throw MailError.transient
         } catch MailError.rejected {
             try commit { $0.letters[i].state = .rejected }
             return

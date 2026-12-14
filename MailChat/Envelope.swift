@@ -1,6 +1,6 @@
 import Foundation
 
-enum MailError: Error { case invalid, connection, rejected, storage }
+enum MailError: Error { case invalid, connection, transient, rejected, storage }
 
 struct Login: Codable {
     let address: String

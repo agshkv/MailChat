@@ -46,6 +46,14 @@ struct Check {
         try await session.prepare(login, a)
         try await session.submit(mime)
         precondition(smtp.writes.last == mime + Data(".\r\n".utf8))
+        for (code, transient) in [(451,true),(550,false)] {
+            let negative = MailSession(Script(Data("\(code) refused\r\n".utf8)))
+            do {
+                try await negative.submit(mime)
+                fatalError("SMTP error ignored")
+            } catch MailError.transient { precondition(transient) }
+              catch MailError.rejected { precondition(!transient) }
+        }
         let archive = Script(Data("* SEARCH\r\nm1 OK done\r\n+ go\r\nm2 OK done\r\n* SEARCH 1\r\nm3 OK done\r\n".utf8))
         let store = MailSession(archive)
         for _ in 0..<2 { try await store.store(reply, owner: b) }

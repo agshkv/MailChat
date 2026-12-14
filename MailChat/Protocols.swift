@@ -35,6 +35,7 @@ final class MailSession {
             let response = try await line()
             guard let code = Int(response.prefix(3)) else { throw MailError.connection }
             if response.dropFirst(3).first == "-" { continue }
+            if (400...499).contains(code) { throw MailError.transient }
             if (500...599).contains(code) { throw MailError.rejected }
             guard expected.contains(code) else { throw MailError.connection }
             return
