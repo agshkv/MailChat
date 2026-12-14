@@ -1,5 +1,7 @@
-name: iOS diagnostic build
+name: iOS build and protocol tests
 on:
+  push:
+  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
@@ -8,9 +10,12 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - run: swiftc -parse-as-library MailChat/Envelope.swift MailChat/Socket.swift MailChat/Protocols.swift NativeTests/Check.swift -o native-check
+      - run: PYTHONPATH=. python3 NativeTests/check.py
       - run: brew install xcodegen
       - run: xcodegen generate
       - run: xcodebuild -project MailChat.xcodeproj -scheme MailChat -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - run: xcodebuild -project MailChat.xcodeproj -scheme MailChat -configuration Debug -destination "generic/platform=iOS" -derivedDataPath device CODE_SIGNING_ALLOWED=NO build
       - uses: actions/upload-artifact@v4
         with:
           name: MailChat-simulator
