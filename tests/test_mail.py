@@ -1,3 +1,9 @@
+import base64
+import hashlib
+import os
+import shutil
+import uuid
+from pathlib import Path
 import http.client
 import json
 import secrets
@@ -66,11 +72,12 @@ class MailServer(socketserver.StreamRequestHandler):
                 if cmd == b"CAPABILITY":
                     write(b"* CAPABILITY IMAP4rev1")
                 elif cmd == b"EXAMINE":
-                    write(b"* 2 EXISTS")
+                    write(b"* OK [UIDVALIDITY 42] stable")
+                    write(b"* %d EXISTS" % (2*len(self.server.box)))
                 elif cmd == b"UID" and rest.startswith(b"SEARCH "):
-                    write(b"* SEARCH 1 2")
+                    write(b"* SEARCH " + b" ".join(str(i+1).encode() for i in range(2*len(self.server.box))))
                 elif cmd == b"UID" and b"BODY.PEEK[]<0.32769>" in rest:
-                    raw = self.server.box[-1]
+                    raw = self.server.box[(int(rest.split()[1])-1)//2]
                     write(b"* 1 FETCH (BODY[]<0> {%d}" % len(raw))
                     write(raw + b")")
                 elif cmd == b"LOGOUT":
@@ -132,12 +139,13 @@ class TestMail(unittest.TestCase):
             self.assertIsNone(mail.parse(msg.as_bytes(), self.peer, self.sender))
         self.assertIsNone(mail.parse(b'x'*32769, self.peer, self.sender))
 
-    def test_tls_round_trip(self):
+    @contextmanager
+    def mail_servers(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         cert, key = folder + '/cert', folder + '/key'
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
                         '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=localhost',
-                        '-addext', 'subjectAltName=DNS:smtp.mail.ru,DNS:imap.yandex.ru,DNS:smtp.yandex.ru,DNS:imap.mail.ru'],
+                        '-addext', 'subjectAltName=IP:127.0.0.1,DNS:smtp.mail.ru,DNS:imap.yandex.ru,DNS:smtp.yandex.ru,DNS:imap.mail.ru'],
                        check=True, stderr=subprocess.DEVNULL)
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(cert, key)
@@ -157,11 +165,16 @@ class TestMail(unittest.TestCase):
         connect = socket.create_connection
 
         def local(endpoint, *args, **kwargs):
-            if endpoint != (web.HOST, self.port):
+            if endpoint[0] != web.HOST:
                 endpoint = (web.HOST, ports[endpoint])
             return connect(endpoint, *args, **kwargs)
 
         with patch.object(socket, 'create_connection', local):
+            yield folder, ctx, cert, smtp
+
+    def test_tls_round_trip(self):
+        with self.mail_servers() as (_, _, cert, smtp):
+            box = smtp.box
             self.assertEqual(self.post()['states'], ['smtp_error'])
             self.assertFalse(box)
             with patch.dict('os.environ', SSL_CERT_FILE=cert):
@@ -178,3 +191,112 @@ class TestMail(unittest.TestCase):
                 smtp.drop = True
                 self.assertEqual(self.post()['states'], ['uncertain'])
                 self.assertEqual(len(box), 3)
+
+    def test_chat(self):
+        with self.mail_servers() as (folder, _, cert, smtp), patch.dict(os.environ, SSL_CERT_FILE=cert):
+            database = Path(folder) / "chat.db"
+            code = secrets.token_urlsafe()
+            chat = web.Chat(database, code)
+            login = dict(action="login", address=self.sender, password=self.fields["password"])
+            with self.assertRaises(PermissionError):
+                chat.request("", login)
+            login["code"] = code
+            _, a = chat.request("", login)
+            _, b = chat.request("", dict(login, address=self.peer))
+            with self.assertRaises(PermissionError):
+                chat.request(b, dict(action="history", account=self.sender))
+            send = dict(action="send", account=self.sender, peer=self.peer,
+                        text="Hello 🌊", id=str(uuid.uuid4()))
+            chat.request(a, send)
+            result, _ = chat.request(a, send)
+            self.assertEqual(result["chats"][self.peer][0]["state"], "accepted")
+            self.assertEqual(len(smtp.box), 1)
+            for _ in range(2):
+                result, _ = chat.request(b, dict(action="sync", account=self.peer))
+                items = result["chats"][self.sender]
+                self.assertEqual(len(items), 1)
+                self.assertEqual(items[0]["body"], send["text"])
+                self.assertEqual(items[0]["state"], "received")
+            smtp.drop = True
+            result, _ = chat.request(a, dict(send, id=str(uuid.uuid4())))
+            self.assertEqual(result["chats"][self.peer][-1]["state"], "uncertain")
+            chat.request(a, dict(action="logout", account=self.sender))
+            with self.assertRaises(PermissionError):
+                chat.request(a, dict(action="session"))
+            with patch('server.chat.time.monotonic', return_value=10**14):
+                chat.expire()
+            self.assertFalse(chat.sessions)
+            chat = web.Chat(database, code)
+            _, a = chat.request("", login)
+            history, _ = chat.request(a, dict(action="history", account=self.sender))
+            self.assertEqual(history, result)
+            self.assertNotIn(login["password"].encode(), database.read_bytes())
+
+    def test_bind(self):
+        self.assertEqual(web.private_ip("192.168.1.10"), "192.168.1.10")
+        for host in ("0.0.0.0", "127.0.0.1", "203.0.113.1", "8.8.8.8"):
+            with self.assertRaises(ValueError):
+                web.private_ip(host)
+
+    @unittest.skipUnless(os.getenv("MAILCHAT_BROWSER"), "optional Playwright test")
+    def test_two_browsers(self):
+        from playwright.sync_api import sync_playwright, expect
+        with self.mail_servers() as (folder, ctx, cert, smtp), patch.dict(os.environ, SSL_CERT_FILE=cert):
+            server = web.Bridge((web.HOST, 0), web.Handler)
+            code = secrets.token_urlsafe(16)
+            server.chat = web.Chat(Path(folder) / "test.sqlite", code)
+            server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+            port = self.enterContext(serve(server))
+            origin = f"https://127.0.0.1:{port}"
+            self.enterContext(patch.multiple(web, PORT=port, ORIGIN=origin))
+            pub = subprocess.check_output(["openssl", "x509", "-in", cert, "-pubkey", "-noout"])
+            der = subprocess.check_output(["openssl", "pkey", "-pubin", "-outform", "DER"], input=pub)
+            pin = base64.b64encode(hashlib.sha256(der).digest()).decode()
+            runtime = self.enterContext(sync_playwright())
+            browser = runtime.chromium.launch(executable_path=shutil.which("google-chrome") or shutil.which("chromium"),
+                                              args=["--ignore-certificate-errors-spki-list=" + pin])
+            errors = []
+
+            def connect(address):
+                page = browser.new_page(viewport={"width": 390, "height": 844})
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.set_default_timeout(6000)
+                page.goto(origin)
+                page.click("#profile")
+                page.fill("[name=address]", address)
+                page.fill("[name=password]", self.fields["password"])
+                page.fill("[name=code]", code)
+                page.click("#connect button")
+                expect(page.locator("header .accent")).to_have_text(address)
+                cookie = page.context.cookies()[0]
+                self.assertTrue(cookie["secure"] and cookie["httpOnly"])
+                self.assertEqual(cookie["sameSite"], "Strict")
+                return page
+
+            a = connect(self.sender)
+            b = connect(self.peer)
+            a.once("dialog", lambda prompt: prompt.accept(self.peer))
+            a.click("#add")
+            a.fill("#message", "Привет 🌊")
+            a.press("#message", "Enter")
+            expect(a.locator(".bubble small")).to_have_text("Принято SMTP")
+            expect(b.locator(".row strong")).to_have_text(self.sender, timeout=30000)
+            b.click(".row")
+            expect(b.locator(".incoming")).to_contain_text("Привет 🌊")
+            b.fill("#message", "<script>reply</script>")
+            b.press("#message", "Enter")
+            expect(b.locator(".bubble small").last).to_have_text("Принято SMTP")
+            expect(a.locator(".incoming")).to_contain_text("<script>reply</script>", timeout=30000)
+            a.reload()
+            a.click(".row")
+            expect(a.locator(".bubble")).to_have_count(2)
+            storage = a.evaluate("JSON.stringify(localStorage)")
+            self.assertNotIn(self.fields["password"], storage)
+            self.assertNotIn("Привет", storage)
+            a.click("#back")
+            a.click("#profile")
+            a.click("#mailSetup")
+            expect(a.locator("#rows")).to_contain_text("Подключить почту")
+            self.assertEqual(len(smtp.box), 2)
+            self.assertFalse(errors, errors)
+            browser.close()
