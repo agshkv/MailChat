@@ -10,6 +10,8 @@ targets:
     sources: [MailChat]
     settings:
       base:
+        MARKETING_VERSION: "0.6.1"
+        CURRENT_PROJECT_VERSION: "1"
         PRODUCT_BUNDLE_IDENTIFIER: com.agshkv.mailchat
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES

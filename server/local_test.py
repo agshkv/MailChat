@@ -19,6 +19,9 @@ else:
     from mail_transport import run
 
 ROOT = Path(__file__).resolve().parent
+VERSION = (ROOT.parent / "VERSION").read_text(encoding="ascii").strip()
+if len(VERSION.split(".")) != 3 or not all(n.isdigit() for n in VERSION.split(".")):
+    raise ValueError("VERSION")
 HOST = "127.0.0.1"
 PORT = 8765
 ORIGIN = f"http://{HOST}:{PORT}"
@@ -75,11 +78,12 @@ class Handler(BaseHTTPRequestHandler):
         docs = ROOT.parent / "docs"
         if self.path == "/offline-worker.js":
             return self.reply((ROOT / "offline-worker.js").read_bytes(), mime="text/javascript")
+        if self.path in ("/", "/offline"):
+            page = (docs / "index.html").read_bytes().replace(
+                b"<title>MailChat</title>", f'<title>MailChat {VERSION}</title><meta name="version" content="{VERSION}">'.encode())
         if self.path == "/offline":
-            page = (docs / "index.html").read_bytes()
             return self.reply(page.replace(b"<!--bridge-->", b'<meta name="bridge" content="offline">'))
         if self.path == "/":
-            page = (docs / "index.html").read_bytes()
             return self.reply(page.replace(b"<!--bridge-->", f'<meta name="bridge" content="{TOKEN}">'.encode()))
         if self.path in ("/transport.js", "/language.js", "/chat.js", "/app.js"):
             return self.reply((docs / self.path[1:]).read_bytes(), mime="text/javascript")

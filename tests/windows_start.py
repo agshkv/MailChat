@@ -1,0 +1,69 @@
+"""Integration check for cmd.exe, the actual batch launcher and Edge."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+from urllib.request import build_opener, ProxyHandler
+
+from playwright.sync_api import sync_playwright, expect
+
+
+def launch():
+    return subprocess.Popen(["cmd.exe", "/d", "/c", "call", str(batch)], cwd=base,
+                            env=dict(os.environ, USERPROFILE=str(profile)),
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+
+
+url = "http://127.0.0.1:8765/"
+with tempfile.TemporaryDirectory() as folder:
+    base = Path(folder)
+    profile = base / "Профиль"
+    profile.mkdir()
+    target = base / "Тест MailChat"
+    target.mkdir()
+    for name in ("server", "docs"):
+        shutil.copytree(name, target / name)
+    for name in ("Start MailChat.bat", "VERSION"):
+        shutil.copy(name, target)
+    batch = target / "Start MailChat.bat"
+    version = (target / "VERSION").read_text().strip()
+    opener = build_opener(ProxyHandler({}))
+    server = launch()
+    try:
+        for _ in range(60):
+            if server.poll() is not None:
+                raise RuntimeError(server.stdout.read())
+            try:
+                with opener.open(url, timeout=1) as response:
+                    assert b'name="bridge"' in response.read()
+                break
+            except OSError:
+                time.sleep(.5)
+        else:
+            raise TimeoutError("MailChat did not start")
+        assert (profile / ".mailchat/history-8765.sqlite").is_file()
+        second = launch()
+        output = second.communicate(timeout=20)[0]
+        assert second.returncode == 1 and "Порт 8765" in output, output
+        with sync_playwright() as runtime:
+            browser = runtime.chromium.launch(channel="msedge")
+            page = browser.new_page()
+            page.goto(url)
+            expect(page).to_have_title("MailChat " + version)
+            expect(page.locator("header .accent")).to_have_text(version)
+            expect(page.locator("#rows")).to_contain_text("Подключить почту")
+            page.click("#profile")
+            expect(page.locator("#connect input[type=password]")).to_be_visible()
+            browser.close()
+    finally:
+        if server.poll() is None:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(server.pid)], check=True)
+        server.wait(timeout=10)
+        server.stdout.close()
+    (target / "docs/chat.js").unlink()
+    broken = launch()
+    output = broken.communicate(timeout=20)[0]
+    assert broken.returncode == 1 and "docs/chat.js" in output, output

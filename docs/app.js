@@ -1,6 +1,7 @@
 const $=id=>document.getElementById(id), read=(k,f)=>{try{return JSON.parse(localStorage.getItem(k))??f}catch{return f}},save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
-let chats=read('mc-chats',[{id:'alexandra',name:tr('Александра')},{id:'family',name:tr('Семья')},{id:'saved',name:tr('Избранное')}]),spaces=read('mc-spaces',[{id:'work',name:tr('Работа')},{id:'tech',name:tr('Технологии')},{id:'friends',name:tr('Друзья')}]),messages=read('mc-messages',{}),tab='chats',view='home',active=null,spaceParent=null;
-if(!messages.alexandra){messages.alexandra=read('mailchat-demo',[]);save('mc-messages',messages)}
+const localMail = !!document.querySelector('meta[name=bridge]');
+let chats=read('mc-chats',localMail?[]:[{id:'alexandra',name:tr('Александра')},{id:'family',name:tr('Семья')},{id:'saved',name:tr('Избранное')}]),spaces=read('mc-spaces',localMail?[]:[{id:'work',name:tr('Работа')},{id:'tech',name:tr('Технологии')},{id:'friends',name:tr('Друзья')}]),messages=read('mc-messages',{}),tab='chats',view='home',active=null,spaceParent=null;
+if(!localMail && !messages.alexandra){messages.alexandra=read('mailchat-demo',[]);save('mc-messages',messages)}
 const el=(tag,txt,cls)=>{let x=document.createElement(tag);if(txt!=null)x.textContent=txt;if(cls)x.className=cls;return x};
 function row(root,name,sub,fn,space=false){let b=el('button',null,'row'+(space?' space':''));let a=el('span',name.slice(0,1).toUpperCase(),'avatar'),d=el('div');d.append(el('strong',name),el('small',sub));b.append(a,d);b.onclick=fn;root.append(b)}
 function show(v,title){view=v;for(let s of ['home','detail','settings'])$(s).hidden= s!==(v==='home'?'home':v==='settings'?'settings':'detail');

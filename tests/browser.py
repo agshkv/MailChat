@@ -5,6 +5,9 @@ import sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
+version = Path("VERSION").read_text().strip()
+assert f'MARKETING_VERSION: "{version}"' in Path("project.yml").read_text()
+
 with sync_playwright() as runtime:
     browser = runtime.chromium.launch(executable_path=shutil.which("google-chrome") or shutil.which("chromium"))
     page = browser.new_page(viewport={"width": 390, "height": 844})
@@ -41,6 +44,8 @@ with sync_playwright() as runtime:
         try:
             assert server.stdout.readline().startswith(b"MailChat:")
             page.goto("http://127.0.0.1:8765/")
+            expect(page).to_have_title("MailChat " + version)
+            expect(page.locator("header .accent")).to_have_text(version)
             page.click("#profile")
             page.fill("[name=address]", "test@example.invalid")
             page.fill("[name=password]", "dummy")
