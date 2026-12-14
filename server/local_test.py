@@ -77,7 +77,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply((ROOT / "setup.html").read_bytes().replace(b"__TOKEN__", TOKEN.encode()))
         docs = ROOT.parent / "docs"
         if self.path == "/offline-worker.js":
-            return self.reply((ROOT / "offline-worker.js").read_bytes(), mime="text/javascript")
+            return self.reply((ROOT / "offline-worker.js").read_bytes().replace(b"__VERSION__", VERSION.encode()), mime="text/javascript")
         if self.path in ("/", "/offline"):
             page = (docs / "index.html").read_bytes().replace(
                 b"<title>MailChat</title>", f'<title>MailChat {VERSION}</title><meta name="version" content="{VERSION}">'.encode())

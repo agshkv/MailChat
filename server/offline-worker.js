@@ -1,5 +1,5 @@
 // Only static resources are cached. The fallback HTML has no bridge token.
-const cacheName = 'mailchat-shell-1';
+const cacheName = 'mailchat-shell-__VERSION__';
 const assets = ['/offline', '/language.js', '/app.js', '/chat.js'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(assets)));

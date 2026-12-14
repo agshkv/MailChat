@@ -1,7 +1,7 @@
 """Integration check for cmd.exe, the actual batch launcher and Edge."""
 import os
 from pathlib import Path
-import shutil
+from zipfile import ZipFile
 import subprocess
 import tempfile
 import time
@@ -24,10 +24,8 @@ with tempfile.TemporaryDirectory() as folder:
     profile.mkdir()
     target = base / "Тест MailChat"
     target.mkdir()
-    for name in ("server", "docs"):
-        shutil.copytree(name, target / name)
-    for name in ("Start MailChat.bat", "VERSION"):
-        shutil.copy(name, target)
+    with ZipFile(next(Path.cwd().glob("MailChat-Windows-*.zip"))) as archive:
+        archive.extractall(target)
     batch = target / "Start MailChat.bat"
     version = (target / "VERSION").read_text().strip()
     opener = build_opener(ProxyHandler({}))
