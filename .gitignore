@@ -3,3 +3,7 @@ __pycache__/
 *.sqlite*
 *.pem
 *.key
+/MailChat.xcodeproj/
+/build/
+/device/
+/native-check
