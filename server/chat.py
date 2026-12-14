@@ -1,4 +1,6 @@
 """Private, single-process bridge. Credentials never enter the database."""
+import logging
+from logging.handlers import RotatingFileHandler
 import imaplib
 import secrets
 import sqlite3
@@ -17,6 +19,10 @@ class Chat:
     def __init__(self, path, pairing=None):
         self.path = path
         self.pairing = pairing
+        self.diagnostic = logging.Logger("mailchat.auth", logging.INFO)
+        handler = RotatingFileHandler(str(path) + ".auth.log", maxBytes=65536, backupCount=1, delay=True)
+        handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+        self.diagnostic.addHandler(handler)
         self.lock = threading.Lock()
         self.sessions = {}
         self.sync_locks = {}
@@ -61,13 +67,15 @@ class Chat:
             account = mail.address(fields["address"])
             provider = next(k for k, v in mail.PROVIDERS.items() if account.split("@")[1] in v[2])
             auth = dict(provider=provider, address=account, password=fields["password"])
-            if mail.run(dict(auth, action="check"))["states"] != ["imap_ok", "smtp_ok"]:
-                raise PermissionError
+            report = mail.check(auth)
+            self.diagnostic.info("provider=%s imap=%s smtp=%s", provider, report["imap"], report["smtp"])
+            if report != {"imap": "ok", "smtp": "ok"}:
+                return {"auth": report}, None
             token = secrets.token_urlsafe(32)
             with self.lock:
                 self.sessions.pop(key, None)
                 self.sessions[token] = auth, time.monotonic() + 1800
-            return {"account": account}, token
+            return {"account": account, "auth": report}, token
         with self.lock:
             if key not in self.sessions:
                 raise PermissionError

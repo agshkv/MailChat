@@ -116,6 +116,59 @@ def receive(client, account, peer):
     return list(batch.values())
 
 
+def username(account):
+    local, domain = account.split("@")
+    return local if domain in PROVIDERS["yandex"][2] else account
+
+
+def failure(error):
+    # Never return or log exception strings. Servers can echo credentials.
+    if isinstance(error, ssl.SSLError):
+        return "tls"
+    if isinstance(error, TimeoutError):
+        return "timeout"
+    if isinstance(error, smtplib.SMTPResponseException):
+        return "credentials" if error.smtp_code == 535 else "refused"
+    if isinstance(error, (imaplib.IMAP4.abort, smtplib.SMTPServerDisconnected)):
+        return "network"
+    if isinstance(error, imaplib.IMAP4.error):
+        info = str(error).lower()
+        if any(s in info for s in ("disabled", "denied", "blocked", "not allowed", "forbidden")):
+            return "refused"
+        if any(s in info for s in ("authenticationfailed", "invalid credentials", "login failed",
+                                    "invalid password", "authentication failed", "auth failed")):
+            return "credentials"
+        return "refused"
+    if isinstance(error, smtplib.SMTPException):
+        return "refused"
+    if isinstance(error, OSError):
+        return "network"
+    return "internal"
+
+
+def check(auth):
+    if not re.fullmatch(r"[ -~]{1,256}", auth["password"]):
+        raise ValueError
+    account = address(auth["address"], PROVIDERS[auth["provider"]][2])
+    result = {}
+    try:
+        with connect(auth) as client:
+            result["imap"] = "ok" if client.select("INBOX", readonly=True)[0] == "OK" else "inbox"
+    except Exception as error:
+        result["imap"] = failure(error)
+    try:
+        host = PROVIDERS[auth["provider"]][1]
+        client = smtplib.SMTP_SSL(host, 465, context=ssl.create_default_context(), timeout=12)
+        try:
+            client.login(username(account), auth["password"])
+            result["smtp"] = "ok"
+        finally:
+            client.close()
+    except Exception as error:
+        result["smtp"] = failure(error)
+    return result
+
+
 def run(fields, message_id=None, created=None):
     action = fields["action"]
     imap, smtp, domains = PROVIDERS[fields["provider"]]
@@ -124,33 +177,33 @@ def run(fields, message_id=None, created=None):
     if action not in ("check", "send", "receive") or not re.fullmatch(r"[ -~]{1,256}", password):
         raise ValueError
     peer = address(fields["recipient"]) if action != "check" else None
+    if action == "check":
+        report = check(dict(fields, address=account))
+        return {"states": [key + "_" + value for key, value in report.items()], "messages": []}
     if action == "send":
         message = compose(account, peer, fields["text"].replace("\r\n", "\n"), message_id, created)
     ctx = ssl.create_default_context()
     results = []
     items = []
-    if action != "send":
+    if action == "receive":
         try:
             with imaplib.IMAP4_SSL(imap, 993, ssl_context=ctx, timeout=12) as client:
-                client.login(account, password)
+                client.login(username(account), password)
                 if client.select("INBOX", readonly=True)[0] != "OK":
                     raise imaplib.IMAP4.error
-                if action == "receive":
-                    items = receive(client, account, peer)
+                items = receive(client, account, peer)
                 results.append("imap_ok")
         except (OSError, imaplib.IMAP4.error, ValueError):
             results.append("imap_error")
-    if action != "receive":
+    if action == "send":
         state = "smtp_error"
         try:
             client = smtplib.SMTP_SSL(smtp, 465, context=ctx, timeout=12)
             try:
-                client.login(account, password)
-                state = "smtp_ok"
-                if action == "send":
-                    state = "uncertain"
-                    refused = client.send_message(message, from_addr=account, to_addrs=[peer])
-                    state = "rejected" if refused else "accepted"
+                client.login(username(account), password)
+                state = "uncertain"
+                refused = client.send_message(message, from_addr=account, to_addrs=[peer])
+                state = "rejected" if refused else "accepted"
             finally:
                 with suppress(OSError, ValueError):
                     client.quit()
@@ -172,7 +225,7 @@ def connect(auth):
     host = PROVIDERS[auth["provider"]][0]
     client = imaplib.IMAP4_SSL(host, 993, ssl_context=ssl.create_default_context(), timeout=12)
     try:
-        client.login(auth["address"], auth["password"])
+        client.login(username(auth["address"]), auth["password"])
         yield client
     finally:
         try:

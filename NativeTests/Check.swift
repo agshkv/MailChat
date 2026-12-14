@@ -42,6 +42,18 @@ struct Check {
         let smtp = Script(Data("220 ready\r\n250-ext\r\n250 OK\r\n334 user\r\n334 pass\r\n235 ok\r\n250 ok\r\n250 ok\r\n354 data\r\n250 accepted\r\n".utf8))
         let login = Login(address: b, password: UUID().uuidString)
         let session = MailSession(smtp)
+        precondition(login.username == "test-b")
+        precondition(Login(address: a, password: login.password).username == a)
+        let denied = Script(Data("* OK ready\r\nm1 NO [AUTHENTICATIONFAILED] Invalid credentials\r\n".utf8))
+        do {
+            try await MailSession(denied).imapLogin(login)
+            fatalError("IMAP failure ignored")
+        } catch MailError.credentials {}
+        let refused = Script(Data("220 ready\r\n250 ok\r\n334 user\r\n334 pass\r\n535 invalid\r\n".utf8))
+        do {
+            try await MailSession(refused).smtpLogin(login)
+            fatalError("SMTP failure ignored")
+        } catch MailError.credentials {}
         try await session.smtpLogin(login)
         try await session.prepare(login, a)
         try await session.submit(mime)

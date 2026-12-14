@@ -1,12 +1,14 @@
 import Foundation
 
-enum MailError: Error { case invalid, connection, transient, rejected, storage }
+enum MailError: Error { case credentials, timeout, tls, invalid, connection, transient, rejected, storage }
 
 struct Login: Codable {
     let address: String
     let password: String
     var domain: String { String(address.split(separator: "@").last ?? "") }
     var provider: String { ["ya.ru","yandex.ru","yandex.com"].contains(domain) ? "yandex.ru" : "mail.ru" }
+
+    var username: String { provider == "yandex.ru" ? String(address.prefix { $0 != "@" }) : address }
 
     static func valid(_ value: String) -> Bool {
         guard value.utf8.allSatisfy({ $0 < 128 }), !value.contains(".."), !value.contains(".@") else { return false }
