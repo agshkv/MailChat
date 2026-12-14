@@ -202,6 +202,8 @@ class TestMail(unittest.TestCase):
         with self.mail_servers() as (_, _, cert, smtp):
             box = smtp.box
             self.assertEqual(self.post()['states'], ['smtp_error'])
+            with patch.dict(self.fields, action='check'):
+                self.assertEqual(self.post()['states'], ['imap_tls', 'smtp_tls'])
             self.assertFalse(box)
             with patch.dict('os.environ', SSL_CERT_FILE=cert):
                 self.assertEqual(self.post()['states'], ['accepted'])
@@ -413,6 +415,7 @@ class TestMail(unittest.TestCase):
         self.assertEqual(mail.username(self.sender), self.sender)
         self.assertEqual(mail.username(self.peer), "test-b")
         for exc, category in [
+            (mail.smtplib.SMTPServerDisconnected("Connection unexpectedly closed: timed out"), "timeout"),
             (TimeoutError(), "timeout"), (socket.gaierror(), "network"),
             (ssl.SSLCertVerificationError(), "tls"),
             (mail.smtplib.SMTPAuthenticationError(535, b"invalid"), "credentials"),

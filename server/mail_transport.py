@@ -123,14 +123,19 @@ def username(account):
 
 def failure(error):
     # Never return or log exception strings. Servers can echo credentials.
+    if isinstance(error, (imaplib.IMAP4.abort, smtplib.SMTPServerDisconnected)):
+        wrapped = error.__cause__ or error.__context__
+        if isinstance(wrapped, (TimeoutError, ssl.SSLError)):
+            return failure(wrapped)
+        if "timed out" in str(error).lower():
+            return "timeout"
+        return "network"
     if isinstance(error, ssl.SSLError):
         return "tls"
     if isinstance(error, TimeoutError):
         return "timeout"
     if isinstance(error, smtplib.SMTPResponseException):
         return "credentials" if error.smtp_code == 535 else "refused"
-    if isinstance(error, (imaplib.IMAP4.abort, smtplib.SMTPServerDisconnected)):
-        return "network"
     if isinstance(error, imaplib.IMAP4.error):
         info = str(error).lower()
         if any(s in info for s in ("disabled", "denied", "blocked", "not allowed", "forbidden")):
