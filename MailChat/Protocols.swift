@@ -1,5 +1,10 @@
 import Foundation
 
+protocol Wire: AnyObject {
+    func write(_ data: Data) async throws
+    func read() async throws -> Data
+}
+
 // Each connection has exactly one caller and one command in flight.
 final class MailSession {
     let wire: Wire

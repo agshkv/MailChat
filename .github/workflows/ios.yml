@@ -6,12 +6,16 @@ on:
 permissions:
   contents: read
 jobs:
-  build:
-    runs-on: macos-15
+  protocol-tests:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: swiftc -parse-as-library MailChat/Envelope.swift MailChat/Socket.swift MailChat/Protocols.swift NativeTests/Check.swift -o native-check
+      - run: swiftc -parse-as-library MailChat/Envelope.swift MailChat/Protocols.swift NativeTests/Check.swift -o native-check
       - run: PYTHONPATH=. python3 NativeTests/check.py
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
       - run: brew install xcodegen
       - run: xcodegen generate
       - run: xcodebuild -project MailChat.xcodeproj -scheme MailChat -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build

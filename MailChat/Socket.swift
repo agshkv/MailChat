@@ -1,11 +1,6 @@
 import Foundation
 import Network
 
-protocol Wire: AnyObject {
-    func write(_ data: Data) async throws
-    func read() async throws -> Data
-}
-
 final class Socket: Wire {
     let connection: NWConnection
     init(_ host: String, _ port: UInt16) {

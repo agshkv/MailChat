@@ -62,6 +62,7 @@ struct DiagnosticsView: View {
     @State private var running = false
     var body: some View {
         List {
+            Toggle("Cellular only", isOn: $cellular).disabled(running).onChange(of: cellular) { results = [:] }
             Section {
                 ForEach(Endpoint.all) { endpoint in
                     VStack(alignment: .leading, spacing: 6) {
@@ -76,6 +77,7 @@ struct DiagnosticsView: View {
             Button {
                 running = true
                 results = [:]
+                let onlyMobile = cellular
                 Task {
                     await withTaskGroup(of: (String, String).self) { group in
                         for endpoint in Endpoint.all {
