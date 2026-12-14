@@ -17,3 +17,19 @@ jobs:
       - run: MAILCHAT_BROWSER=1 python3 -m unittest discover -s tests -v
       - run: node --test tests/router.mjs
       - run: python3 tests/browser.py
+  windows-launch:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install playwright==1.56.0
+      - run: python tools/windows_zip.py
+      - run: python tests/windows_start.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MailChat-Windows
+          path: MailChat-Windows-*.zip
+          if-no-files-found: error

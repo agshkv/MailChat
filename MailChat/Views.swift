@@ -107,7 +107,11 @@ struct AccountView: View {
                 } footer: {
                     Text("Mail.ru · Yandex. Use a test mailbox. No end-to-end encryption. Disconnect keeps local history and pending messages.")
                 }
-                NavigationLink("Diagnostics") { DiagnosticsView() }
+                Section {
+                    NavigationLink("Diagnostics") { DiagnosticsView() }
+                } footer: {
+                    Text(verbatim: "MailChat " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
+                }
             }
             .navigationTitle("Account")
             .toolbar { Button("Done") { dismiss() } }

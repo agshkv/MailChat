@@ -115,7 +115,7 @@ function resetMail(account='') {
   pending.clear();
   $('detail').replaceChildren();
   $('search').value = '';
-  document.querySelector('header .accent').textContent = account || '0.5';
+  document.querySelector('header .accent').textContent = account || document.querySelector('meta[name=version]').content;
   $('connect').hidden = !!owner;
   $('mailSetup').hidden = !owner;
   $('mailSetup').textContent = label('disconnect');
