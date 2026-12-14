@@ -35,6 +35,7 @@ final class MailSession {
             let response = try await line()
             guard let code = Int(response.prefix(3)) else { throw MailError.connection }
             if response.dropFirst(3).first == "-" { continue }
+            if code == 535 { throw MailError.credentials }
             if (400...499).contains(code) { throw MailError.transient }
             if (500...599).contains(code) { throw MailError.rejected }
             guard expected.contains(code) else { throw MailError.connection }
@@ -48,7 +49,7 @@ final class MailSession {
         try await smtp(nil,[220])
         try await smtp("EHLO [127.0.0.1]",[250])
         try await smtp("AUTH LOGIN",[334])
-        try await smtp(Data(login.address.utf8).base64EncodedString(),[334])
+        try await smtp(Data(login.username.utf8).base64EncodedString(),[334])
         try await smtp(Data(login.password.utf8).base64EncodedString(),[235])
     }
 
@@ -81,6 +82,13 @@ final class MailSession {
             let value = try await line()
             if value.hasPrefix(tag + " ") {
                 guard value.split(separator: " ").dropFirst().first?.uppercased() == "OK", pending == nil else {
+                    if command.hasPrefix("LOGIN ") {
+                        let reason = value.lowercased()
+                        if !["disabled","denied","blocked","not allowed","forbidden"].contains(where: { reason.contains($0) }),
+                           ["authenticationfailed","invalid credentials","login failed","invalid password","authentication failed","auth failed"].contains(where: { reason.contains($0) }) {
+                            throw MailError.credentials
+                        }
+                    }
                     throw MailError.rejected
                 }
                 return reply
@@ -102,9 +110,9 @@ final class MailSession {
     }
 
     func imapLogin(_ login: Login) async throws {
-        guard login.valid, try await line().uppercased().hasPrefix("* OK") else { throw MailError.connection }
+        guard login.valid, try await line().uppercased().hasPrefix("* OK") else { throw MailError.rejected }
         let password = login.password.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        try await imap("LOGIN \"\(login.address)\" \"\(password)\"")
+        try await imap("LOGIN \"\(login.username)\" \"\(password)\"")
     }
 
     static let archive = "MailChat-Sent"

@@ -37,3 +37,10 @@
 "Invalid address" = "Invalid address";
 "Invalid message" = "Invalid message";
 "Sync unavailable · retry scheduled" = "Sync unavailable · retry scheduled";
+"Signed in" = "Signed in";
+"Signed in, INBOX unavailable" = "Signed in, INBOX unavailable";
+"Sign-in rejected. Check login and app password." = "Sign-in rejected. Check login and app password.";
+"Connection timed out" = "Connection timed out";
+"TLS connection failed" = "TLS connection failed";
+"Network error" = "Network error";
+"Access refused. Check mail permissions." = "Access refused. Check mail permissions.";

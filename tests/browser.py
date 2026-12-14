@@ -50,7 +50,8 @@ with sync_playwright() as runtime:
             page.fill("[name=address]", "test@example.invalid")
             page.fill("[name=password]", "dummy")
             page.click("#connect button")
-            expect(page.locator("#mailHint")).to_contain_text("Проверьте адрес")
+            expect(page.locator("#authStatus")).to_contain_text("Проверьте адрес")
+            expect(page.locator("[name=address]")).to_have_value("test@example.invalid")
             expect(page.locator("[name=password]")).to_have_value("")
         finally:
             server.terminate()

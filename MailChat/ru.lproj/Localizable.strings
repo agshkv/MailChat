@@ -37,3 +37,10 @@
 "Invalid address" = "Проверьте адрес";
 "Invalid message" = "Введите текст до 4000 символов";
 "Sync unavailable · retry scheduled" = "Синхронизация недоступна · повторим позже";
+"Signed in" = "Вход выполнен";
+"Signed in, INBOX unavailable" = "Вход выполнен, папка «Входящие» недоступна";
+"Sign-in rejected. Check login and app password." = "Вход отклонён. Проверьте логин и пароль приложения.";
+"Connection timed out" = "Время ожидания истекло";
+"TLS connection failed" = "Ошибка TLS";
+"Network error" = "Ошибка сети";
+"Access refused. Check mail permissions." = "Сервер отказал в доступе. Проверьте разрешения почты.";

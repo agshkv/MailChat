@@ -1,6 +1,18 @@
 // Only the trusted bridge injects this marker. Pages stays completely offline.
 let bridge = document.querySelector('meta[name=bridge]')?.content;
 const labels = {
+  connecting: ['Подключение…','Connecting…'],
+  ok: ['Вход выполнен','Signed in'],
+  credentials: ['Логин или пароль отклонён. Проверьте пароль приложения и доступ к почте.','Sign-in rejected. Check your username, app password and mail access.'],
+  refused: ['Сервер отказал в доступе. Проверьте разрешения почтового клиента.','Server refused access. Check mail client permissions.'],
+  inbox: ['Вход выполнен, но папка «Входящие» недоступна.','Signed in, but INBOX is unavailable.'],
+  network: ['Ошибка сети. Проверьте интернет и доступ к серверу.','Network error. Check connectivity.'],
+  timeout: ['Сервер не ответил вовремя. Повторите позже.','Server timed out. Try again later.'],
+  tls: ['Ошибка TLS. Проверьте дату и сертификаты системы.','TLS error. Check system time and certificates.'],
+  internal: ['Ошибка проверки почты. Перезапустите MailChat.','Mail check failed. Restart MailChat.'],
+  pairing: ['Проверьте код подключения.','Check the pairing code.'],
+  bridgeError: ['Нет связи с MailChat. Проверьте окно запуска и обновите страницу.','Check the MailChat launcher and reload the page.'],
+
   connect: ['Подключить почту','Connect mail'], disconnect: ['Отключить','Disconnect'],
   address: ['Почтовый адрес','Email address'], password: ['Пароль приложения','App password'],
   code: ['Код с компьютера','Pairing code'], peer: ['Адрес собеседника','Peer email'],
@@ -63,6 +75,9 @@ async function api(action, fields = {}) {
     method:'POST', redirect:'error', headers:{'X-MailChat-Token':bridge},
     body:new URLSearchParams({action,account:owner,...fields})
   });
+  if (action==='login' && response.status===401 && response.headers.get('Content-Type')?.includes('application/json')) {
+    return response.json();
+  }
   if (!response.ok) throw new Error(String(response.status));
   return response.json();
 }
@@ -117,6 +132,7 @@ function resetMail(account='') {
   $('search').value = '';
   document.querySelector('header .accent').textContent = account || document.querySelector('meta[name=version]').content;
   $('connect').hidden = !!owner;
+  $('authStatus').replaceChildren();
   $('mailSetup').hidden = !owner;
   $('mailSetup').textContent = label('disconnect');
   $('mailHint').textContent = account || label('warning');
@@ -205,6 +221,10 @@ async function sendMail(text) {
 async function initMail() {
   $('demoHint').hidden = true;
   const form = $('connect');
+  const status = el('div');
+  status.id = 'authStatus';
+  status.setAttribute('role','status');
+  form.after(status);
   for (const key of ['address','password','code']) {
     if (key==='code' && location.protocol!=='https:') continue;
     const input = el('input');
@@ -232,22 +252,38 @@ async function initMail() {
     event.preventDefault();
     const fields = Object.fromEntries(new FormData(form));
     const remember = opt.checked;
-    form.reset();
-    button.disabled = true;
+    form.elements.password.value = '';
+    for (const control of form.elements) control.disabled = true;
+    button.textContent = label('connecting');
+    status.replaceChildren(el('progress'));
     try {
       if (bridge==='offline') {
         await resume().catch(error => { if (error.message!=='401') throw error; });
       }
       const data = await api('login',fields);
+      const lines = ['imap','smtp'].map(key =>
+        el('p',key.toUpperCase()+' · '+label(data.auth[key])));
+      if (!data.account) {
+        status.replaceChildren(...lines);
+        status.scrollIntoView({block:'nearest'});
+        return;
+      }
+      form.reset();
       await snapshot('clear').catch(cacheError);
       keepHistory = remember;
       resetMail(data.account);
+      status.replaceChildren(...lines);
       tab='chats';
       home();
       await update('history');
       sync();
-    } catch { $('mailHint').textContent = label('auth'); }
-    finally { button.disabled = false; }
+    } catch (error) {
+      status.textContent = label(error.message==='400' ? 'auth' : error.message==='401' ? 'pairing' : 'bridgeError');
+      status.scrollIntoView({block:'nearest'});
+    } finally {
+      button.textContent = label('connect');
+      for (const control of form.elements) control.disabled = false;
+    }
   };
   $('mailSetup').onclick = async () => {
     if (cachedOnly) {

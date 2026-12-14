@@ -103,6 +103,7 @@ struct AccountView: View {
                         Button("Disconnect",role:.destructive) { store.disconnect() }.disabled(store.busy)
                     }
                     if store.busy { ProgressView() }
+                    ForEach(store.authReport, id: \.self) { Text($0).font(.caption) }
                     if let issue = store.issue { Text(issue).font(.caption) }
                 } footer: {
                     Text("Mail.ru · Yandex. Use a test mailbox. No end-to-end encryption. Disconnect keeps local history and pending messages.")

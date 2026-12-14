@@ -1,5 +1,6 @@
 import SwiftUI
 import Security
+import OSLog
 import Network
 
 enum Vault {
@@ -38,6 +39,7 @@ final class Store: ObservableObject {
     @Published private(set) var history = History()
     @Published private(set) var account = ""
     @Published private(set) var busy = false
+    @Published private(set) var authReport: [String] = []
     @Published var issue: String?
     private let monitor = NWPathMonitor()
     private var failures = 0
@@ -92,35 +94,69 @@ final class Store: ObservableObject {
         history = updated
     }
 
+    private enum AuthStatus: String {
+        case ok, inbox, credentials, timeout, tls, network, refused
+        var message: String {
+            switch self {
+            case .ok: return String(localized: "Signed in")
+            case .inbox: return String(localized: "Signed in, INBOX unavailable")
+            case .credentials: return String(localized: "Sign-in rejected. Check login and app password.")
+            case .timeout: return String(localized: "Connection timed out")
+            case .tls: return String(localized: "TLS connection failed")
+            case .network: return String(localized: "Network error")
+            case .refused: return String(localized: "Access refused. Check mail permissions.")
+            }
+        }
+    }
+
+    private func check(_ login: Login, imap: Bool) async -> AuthStatus {
+        let socket = Socket((imap ? "imap." : "smtp.") + login.provider, imap ? 993 : 465)
+        defer { socket.connection.cancel() }
+        let session = MailSession(socket)
+        do {
+            if imap {
+                try await session.imapLogin(login)
+                do { _ = try await session.select("INBOX") }
+                catch MailError.rejected { return .inbox }
+            } else {
+                try await session.smtpLogin(login)
+            }
+            return .ok
+        } catch MailError.credentials { return .credentials }
+        catch MailError.timeout { return .timeout }
+        catch MailError.tls { return .tls }
+        catch MailError.connection { return .network }
+        catch { return .refused }
+    }
+
     func connect(_ address: String, _ password: String) async {
         guard !busy, account.isEmpty else { return }
         let login = Login(address: address, password: password)
+        authReport = []
         guard login.valid else { issue = String(localized: "Check address and app password"); return }
         busy = true
+        issue = nil
+        let imap = await check(login, imap: true)
+        authReport = ["IMAP · " + imap.message]
+        let smtp = await check(login, imap: false)
+        authReport.append("SMTP · " + smtp.message)
+        busy = false
+        Logger(subsystem: "MailChat", category: "auth").info("IMAP=\(imap.rawValue, privacy: .public) SMTP=\(smtp.rawValue, privacy: .public)")
+        guard imap == .ok, smtp == .ok else { return }
         do {
-            let imap = Socket("imap." + login.provider,993)
-            defer { imap.connection.cancel() }
-            let reader = MailSession(imap)
-            try await reader.imapLogin(login)
-            _ = try await reader.select("INBOX")
-            let smtp = Socket("smtp." + login.provider,465)
-            defer { smtp.connection.cancel() }
-            try await MailSession(smtp).smtpLogin(login)
             let saved = try load(address)
             try Vault.save(login)
             history = saved
             account = address
-            issue = nil
-        } catch MailError.storage { issue = String(localized: "Storage unavailable") }
-        catch { issue = String(localized: "Check connection, address and app password") }
-        busy = false
-        if !account.isEmpty { await sync(force: true) }
+        } catch { issue = String(localized: "Storage unavailable"); return }
+        await sync(force: true)
     }
 
     func disconnect() {
         guard !busy else { return }
         do {
             try Vault.clear()
+            authReport = []
             account = ""
             history = History()
             issue = nil

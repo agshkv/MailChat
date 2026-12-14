@@ -10,7 +10,7 @@ targets:
     sources: [MailChat]
     settings:
       base:
-        MARKETING_VERSION: "0.6.1"
+        MARKETING_VERSION: "0.6.2"
         CURRENT_PROJECT_VERSION: "1"
         PRODUCT_BUNDLE_IDENTIFIER: com.agshkv.mailchat
         GENERATE_INFOPLIST_FILE: YES

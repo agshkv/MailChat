@@ -33,6 +33,18 @@ try {
 document.documentElement.lang=en?'en':'ru';
 const f=document.querySelector('form'), statusBox=document.querySelector('output'), list=document.querySelector('section');
 const labels={
+  connecting: ['Подключение…','Connecting…'],
+  ok: ['Вход выполнен','Signed in'],
+  credentials: ['Логин или пароль отклонён. Проверьте пароль приложения и доступ к почте.','Sign-in rejected. Check your username, app password and mail access.'],
+  refused: ['Сервер отказал в доступе. Проверьте разрешения почтового клиента.','Server refused access. Check mail client permissions.'],
+  inbox: ['Вход выполнен, но папка «Входящие» недоступна.','Signed in, but INBOX is unavailable.'],
+  network: ['Ошибка сети. Проверьте интернет и доступ к серверу.','Network error. Check connectivity.'],
+  timeout: ['Сервер не ответил вовремя. Повторите позже.','Server timed out. Try again later.'],
+  tls: ['Ошибка TLS. Проверьте дату и сертификаты системы.','TLS error. Check system time and certificates.'],
+  internal: ['Ошибка проверки почты. Перезапустите MailChat.','Mail check failed. Restart MailChat.'],
+  pairing: ['Проверьте код подключения.','Check the pairing code.'],
+  bridgeError: ['Нет связи с MailChat. Проверьте окно запуска и обновите страницу.','Check the MailChat launcher and reload the page.'],
+
   address:['Ваш тестовый адрес','Your test address'],password:['Пароль приложения','App password'],
   recipient:['Адрес собеседника','Peer address'],text:['Тестовое сообщение','Test message'],
   check:['Проверить IMAP и SMTP','Check IMAP and SMTP'],send:['Отправить письмо','Send email'],
@@ -47,7 +59,11 @@ const labels={
   error:['Ошибка локального соединения. Обновите страницу.','Local connection failed. Reload the page.'],
   empty:['Подходящих сообщений нет','No matching messages']
 };
-const t=k=>labels[k][Number(en)];
+const t=k=>{
+  if(labels[k])return labels[k][Number(en)];
+  const [protocol,reason]=k.split('_');
+  return protocol.toUpperCase()+' · '+labels[reason][Number(en)];
+};
 document.querySelector('h1').textContent=en?'Mail test':'Проверка почты';
 document.querySelector('p').textContent=en?
   'Use dedicated test accounts and app passwords only. No end-to-end encryption or sender verification. Use non-sensitive text. Reads up to 20 recent MailChat emails.':

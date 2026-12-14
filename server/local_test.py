@@ -117,7 +117,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(b"", 400)
         except Exception:
             return self.reply(b"", 500)
-        self.reply(json.dumps(result).encode(), mime="application/json", cookie=cookie)
+        status = 401 if "auth" in result and "account" not in result else 200
+        self.reply(json.dumps(result).encode(), status, mime="application/json", cookie=cookie)
 
 
 

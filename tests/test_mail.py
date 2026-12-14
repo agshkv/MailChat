@@ -47,7 +47,10 @@ class MailServer(socketserver.StreamRequestHandler):
                     write(b"250-localhost")
                     write(b"250 AUTH PLAIN")
                 elif command == b"AUTH":
-                    write(b"235 OK")
+                    if self.server.deny:
+                        write(b"535 invalid credentials")
+                    else:
+                        write(b"235 OK")
                 elif command in (b"MAIL", b"RCPT"):
                     write(b"250 OK")
                 elif command == b"DATA":
@@ -97,6 +100,9 @@ class MailServer(socketserver.StreamRequestHandler):
                 elif cmd == b"LOGOUT":
                     write(b"* BYE")
                     return
+                elif cmd == b"LOGIN" and self.server.deny:
+                    write(tag + b" NO [AUTHENTICATIONFAILED] invalid")
+                    continue
                 elif cmd != b"LOGIN":
                     return
                 write(tag + b" OK done")
@@ -169,6 +175,7 @@ class TestMail(unittest.TestCase):
             srv = socketserver.TCPServer((web.HOST, 0), MailServer)
             srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
             srv.smtp = port == 465
+            srv.deny = False
             srv.drop = False
             srv.box = box
             srv.archive = []
@@ -195,6 +202,8 @@ class TestMail(unittest.TestCase):
         with self.mail_servers() as (_, _, cert, smtp):
             box = smtp.box
             self.assertEqual(self.post()['states'], ['smtp_error'])
+            with patch.dict(self.fields, action='check'):
+                self.assertEqual(self.post()['states'], ['imap_tls', 'smtp_tls'])
             self.assertFalse(box)
             with patch.dict('os.environ', SSL_CERT_FILE=cert):
                 self.assertEqual(self.post()['states'], ['accepted'])
@@ -286,6 +295,15 @@ class TestMail(unittest.TestCase):
                 page.fill("[name=password]", self.fields["password"])
                 page.fill("[name=code]", code)
                 page.check("#connect input[type=checkbox]")
+                if address == self.peer:
+                    smtp.deny = True
+                    page.click("#connect button")
+                    expect(page.locator("#authStatus")).to_contain_text("IMAP · Вход выполнен")
+                    expect(page.locator("#authStatus")).to_contain_text("SMTP · Логин или пароль отклонён")
+                    expect(page.locator("[name=address]")).to_have_value(address)
+                    expect(page.locator("[name=password]")).to_have_value("")
+                    smtp.deny = False
+                    page.fill("[name=password]", self.fields["password"])
                 page.click("#connect button")
                 expect(page.locator("header .accent")).to_have_text(address)
                 cookie = page.context.cookies()[0]
@@ -392,3 +410,31 @@ class TestMail(unittest.TestCase):
         message = mail.compose(self.sender, self.peer, "v1")
         message["X-MailChat-Version"] = "2"
         self.assertIsNone(mail.parse(message.as_bytes(), self.peer))
+
+    def test_auth_failures(self):
+        self.assertEqual(mail.username(self.sender), self.sender)
+        self.assertEqual(mail.username(self.peer), "test-b")
+        for exc, category in [
+            (mail.smtplib.SMTPServerDisconnected("Connection unexpectedly closed: timed out"), "timeout"),
+            (TimeoutError(), "timeout"), (socket.gaierror(), "network"),
+            (ssl.SSLCertVerificationError(), "tls"),
+            (mail.smtplib.SMTPAuthenticationError(535, b"invalid"), "credentials"),
+            (mail.smtplib.SMTPAuthenticationError(534, b"blocked"), "refused"),
+            (mail.imaplib.IMAP4.error("[AUTHENTICATIONFAILED] disabled"), "refused"),
+        ]:
+            self.assertEqual(mail.failure(exc), category)
+        with self.mail_servers() as (folder, _, cert, smtp), patch.dict(os.environ, SSL_CERT_FILE=cert):
+            database = Path(folder) / "login.db"
+            chat = web.Chat(database)
+            login = dict(action="login", address=self.peer, password=self.fields["password"])
+            for imap_ok, smtp_ok in [(False, True), (True, False), (False, False), (True, True)]:
+                self.imap.deny, smtp.deny = not imap_ok, not smtp_ok
+                response, cookie = chat.request("", login)
+                self.assertEqual(response["auth"], dict(imap="ok" if imap_ok else "credentials",
+                                                        smtp="ok" if smtp_ok else "credentials"))
+                self.assertEqual(bool(cookie), imap_ok and smtp_ok)
+                self.assertEqual(bool(chat.sessions), bool(cookie))
+            log = Path(str(database)+".auth.log").read_text()
+            self.assertIn("provider=yandex imap=credentials smtp=ok", log)
+            for secret in (self.peer, login["password"], cookie, web.TOKEN):
+                self.assertNotIn(secret, log)

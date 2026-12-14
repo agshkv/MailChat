@@ -67,6 +67,12 @@ with tempfile.TemporaryDirectory() as folder:
             expect(page.locator("#rows")).to_contain_text("Подключить почту")
             page.click("#profile")
             expect(page.locator("#connect input[type=password]")).to_be_visible()
+            page.fill("[name=address]", "test@example.invalid")
+            page.fill("[name=password]", "dummy")
+            page.click("#connect button")
+            expect(page.locator("#authStatus")).to_contain_text("Проверьте адрес")
+            expect(page.locator("[name=address]")).to_have_value("test@example.invalid")
+            expect(page.locator("[name=password]")).to_have_value("")
             browser.close()
     finally:
         if server.poll() is None:

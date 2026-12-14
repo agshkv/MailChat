@@ -1,4 +1,6 @@
 """Private, single-process bridge. Credentials never enter the database."""
+from datetime import datetime, timezone
+from pathlib import Path
 import imaplib
 import secrets
 import sqlite3
@@ -17,6 +19,7 @@ class Chat:
     def __init__(self, path, pairing=None):
         self.path = path
         self.pairing = pairing
+        self.log_path = Path(str(path) + ".auth.log")
         self.lock = threading.Lock()
         self.sessions = {}
         self.sync_locks = {}
@@ -51,6 +54,20 @@ class Chat:
                 if deadline <= time.monotonic():
                     del self.sessions[key]
 
+    def record_auth(self, provider, report):
+        # Only internal provider keys and result codes. No raw server responses.
+        line = (f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} "
+                f"provider={provider} imap={report['imap']} smtp={report['smtp']}\n")
+        with self.lock:
+            try:
+                if self.log_path.exists() and self.log_path.stat().st_size + len(line) > 65536:
+                    self.log_path.replace(str(self.log_path) + ".1")
+                with self.log_path.open("a", encoding="ascii", newline="") as log:
+                    log.write(line)
+            except OSError:
+                # Diagnostics must not prevent a successful login.
+                pass
+
     def request(self, key, fields):
         action = fields["action"]
         self.expire()
@@ -61,13 +78,15 @@ class Chat:
             account = mail.address(fields["address"])
             provider = next(k for k, v in mail.PROVIDERS.items() if account.split("@")[1] in v[2])
             auth = dict(provider=provider, address=account, password=fields["password"])
-            if mail.run(dict(auth, action="check"))["states"] != ["imap_ok", "smtp_ok"]:
-                raise PermissionError
+            report = mail.check(auth)
+            self.record_auth(provider, report)
+            if report != {"imap": "ok", "smtp": "ok"}:
+                return {"auth": report}, None
             token = secrets.token_urlsafe(32)
             with self.lock:
                 self.sessions.pop(key, None)
                 self.sessions[token] = auth, time.monotonic() + 1800
-            return {"account": account}, token
+            return {"account": account, "auth": report}, token
         with self.lock:
             if key not in self.sessions:
                 raise PermissionError
