@@ -5,9 +5,20 @@ from zipfile import ZipFile
 import subprocess
 import tempfile
 import time
+import sys
+import traceback
 from urllib.request import build_opener, ProxyHandler
 
 from playwright.sync_api import sync_playwright, expect
+
+
+def annotate(kind, error, tb):
+    frames = [f.lineno for f in traceback.extract_tb(tb) if f.filename == __file__]
+    print(f"::error::Windows launcher {kind.__name__}, lines {frames}: {str(error).partition(chr(10))[0][:160] or 'failed'}")
+    sys.__excepthook__(kind, error, tb)
+
+
+sys.excepthook = annotate
 
 
 def launch():
@@ -49,7 +60,8 @@ with tempfile.TemporaryDirectory() as folder:
         with sync_playwright() as runtime:
             browser = runtime.chromium.launch(channel="msedge")
             page = browser.new_page()
-            page.goto(url)
+            page.on("pageerror", lambda error: print("::error::" + error.message[:120]))
+            page.goto(url, wait_until="domcontentloaded")
             expect(page).to_have_title("MailChat " + version)
             expect(page.locator("header .accent")).to_have_text(version)
             expect(page.locator("#rows")).to_contain_text("Подключить почту")
@@ -58,7 +70,7 @@ with tempfile.TemporaryDirectory() as folder:
             browser.close()
     finally:
         if server.poll() is None:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(server.pid)], check=True)
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(server.pid)], check=False)
         server.wait(timeout=10)
         server.stdout.close()
     (target / "docs/chat.js").unlink()
